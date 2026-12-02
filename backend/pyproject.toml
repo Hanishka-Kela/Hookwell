@@ -1,8 +1,7 @@
 [project]
 name = "hookwell"
 version = "0.1.0"
-description = "Idempotent payment webhook processor with signature 
-                verification, retries, and double-entry ledger posting."
+description = "Idempotent payment webhook processor with signature verification, retries, and double-entry ledger posting."
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [

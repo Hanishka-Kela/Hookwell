@@ -1,5 +1,6 @@
 import uuid
 from datetime import datetime
+from enum import StrEnum
 
 from sqlalchemy import (
     UUID,
@@ -20,7 +21,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 from app.db import Base
 
 
-class EventStatus(str):
+class EventStatus(StrEnum):
     PENDING = "PENDING"
     PROCESSED = "PROCESSED"
     DEAD = "DEAD"
@@ -44,12 +45,20 @@ class Event(Base):
             "next_attempt_at",
             postgresql_where=text("status = 'PENDING'"),
         ),
+        CheckConstraint(
+            "(status = 'PROCESSED') = (processed_at IS NOT NULL)",
+            name="ck_events_processed_at_consistency",
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
         UUID,
         primary_key=True,
         default=uuid.uuid4,
+    )
+    payment_id: Mapped[str | None] = mapped_column(
+        String,
+        nullable=True,
     )
 
     provider: Mapped[str] = mapped_column(

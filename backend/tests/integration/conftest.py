@@ -1,5 +1,6 @@
 import os
 from collections.abc import Generator
+from pathlib import Path
 
 import pytest
 from alembic.config import Config
@@ -7,6 +8,8 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session
 
 from alembic import command
+
+BACKEND_DIR = Path(__file__).resolve().parents[2]
 
 
 @pytest.fixture(scope="session")
@@ -17,7 +20,7 @@ def setup_database() -> None:
     if not database_name or not database_name.endswith("_test"):
         pytest.fail("Integration tests require a database ending in '_test'")
 
-    config = Config("alembic.ini")
+    config = Config(str(BACKEND_DIR / "alembic.ini"))
     command.upgrade(config, "head")
 
 

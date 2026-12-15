@@ -56,14 +56,15 @@ class Event(Base):
         primary_key=True,
         default=uuid.uuid4,
     )
-    payment_id: Mapped[str | None] = mapped_column(
-        String,
-        nullable=True,
-    )
 
     provider: Mapped[str] = mapped_column(
         String,
         nullable=False,
+    )
+
+    provider_payment_id: Mapped[str | None] = mapped_column(
+        String,
+        nullable=True,
     )
 
     event_id: Mapped[str] = mapped_column(

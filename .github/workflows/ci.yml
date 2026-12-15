@@ -60,8 +60,12 @@ jobs:
       - name: Check formatting
         run: uv run ruff format --check .
 
-      - name: Run migrations
-        run: uv run alembic upgrade head
+      - name: Verify migrations
+        run: |
+          uv run alembic upgrade head
+          uv run alembic downgrade base
+          uv run alembic upgrade head
+          uv run alembic check
 
       - name: Run tests
         run: uv run pytest -v

@@ -100,7 +100,7 @@ def process_next_event() -> bool:
         return True
 
 
-def handle_shutdown(signum, frame) -> None:
+def handle_shutdown(signum, _frame) -> None:
     shutdown_event.set()
 
 

@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 from alembic.config import Config
+from sqlalchemy import text
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session
 
@@ -35,3 +36,24 @@ def db_session(setup_database: None) -> Generator[Session, None, None]:
     finally:
         session.rollback()
         session.close()
+
+
+@pytest.fixture
+def clean_events(setup_database: None) -> Generator[None, None, None]:
+    from app.db import engine
+
+    database_name = engine.url.database
+
+    if not database_name or not database_name.endswith("_test"):
+        pytest.fail("Refusing to truncate a non-test database")
+
+    def truncate_events():
+        with engine.begin() as connection:
+            connection.execute(text("TRUNCATE TABLE events"))
+
+    truncate_events()
+
+    try:
+        yield
+    finally:
+        truncate_events()

@@ -6,8 +6,10 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.db import engine
+from app.routes.webhooks import router as webhook_router
 
 app = FastAPI(title="Hookwell")
+app.include_router(webhook_router)
 
 logger = logging.getLogger(__name__)
 health_lock = asyncio.Lock()

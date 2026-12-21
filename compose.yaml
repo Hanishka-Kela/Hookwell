@@ -80,6 +80,13 @@ services:
 
     command: python -m app.worker
 
+    deploy:
+      replicas: 3
+
+    restart: on-failure
+
+    stop_grace_period: 30s
+    
     environment:
       DATABASE_URL: postgresql+psycopg://hookwell:${POSTGRES_PASSWORD:?set it in .env}@postgres:5432/hookwell
       REDIS_URL: redis://redis:6379/0

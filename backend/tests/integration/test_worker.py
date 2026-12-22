@@ -455,16 +455,3 @@ def test_unexpected_error_rolls_back_entire_transaction(
     assert event.attempt_count == 0
     assert event.processed_at is None
     assert event.last_error is None
-
-
-def test_unimplemented_processing_does_not_lose_event():
-    event_id = create_event()
-
-    with pytest.raises(NotImplementedError):
-        worker.process_next_event()
-
-    event = get_event(event_id)
-
-    assert event.status == EventStatus.PENDING
-    assert event.attempt_count == 0
-    assert event.processed_at is None

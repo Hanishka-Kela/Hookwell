@@ -6,6 +6,7 @@ from sqlalchemy import engine_from_config, pool
 from alembic import context
 from app.db import Base
 from app.models.event import Event  # noqa: F401 - Register model metadata
+from app.models.ledger import LedgerEntry, LedgerTransaction  # noqa: F401
 
 # this is the Alembic Config object, which provides
 # access to the values within the .ini file in use.

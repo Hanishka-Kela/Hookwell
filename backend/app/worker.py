@@ -9,6 +9,10 @@ from sqlalchemy.orm import Session
 
 from app.db import SessionLocal
 from app.models.event import Event, EventStatus
+from app.services.ledger import (
+    PermanentProcessingError,
+    post_ledger_entries,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -49,7 +53,7 @@ def calculate_retry_delay(attempt_count: int) -> int:
 
 
 def process_event(session: Session, event: Event) -> None:
-    raise NotImplementedError("Ledger processing not implemented")
+    post_ledger_entries(session, event)
 
 
 def handle_failure(event: Event, exc: Exception) -> None:
@@ -94,13 +98,24 @@ def process_next_event() -> bool:
 
                 session.flush()
 
+        except PermanentProcessingError as exc:
+            event.status = EventStatus.DEAD
+            event.attempt_count += 1
+            event.last_error = str(exc)
+
+            logger.warning(
+                "Event %s permanently failed: %s",
+                event.id,
+                event.last_error,
+            )
+
         except RetryableProcessingError as exc:
             handle_failure(event, exc)
 
         return True
 
 
-def handle_shutdown(signum, _frame) -> None:
+def handle_shutdown(signum, frame) -> None:
     shutdown_event.set()
 
 

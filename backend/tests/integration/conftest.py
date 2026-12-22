@@ -49,7 +49,7 @@ def clean_events(setup_database: None) -> Generator[None, None, None]:
 
     def truncate_events():
         with engine.begin() as connection:
-            connection.execute(text("TRUNCATE TABLE events"))
+            connection.execute(text("TRUNCATE TABLE ledger_entries, ledger_transactions, events"))
 
     truncate_events()
 

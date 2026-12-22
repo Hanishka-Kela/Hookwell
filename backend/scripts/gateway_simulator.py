@@ -13,10 +13,7 @@ import httpx
 WEBHOOK_URL = "http://127.0.0.1:8000/webhooks"
 
 
-def create_payload(
-    event_type="payment.captured",
-    amount=50000,
-):
+def create_payload(event_type="payment.captured", amount=50000):
     return {
         "event_id": f"evt_{uuid.uuid4().hex}",
         "event_type": event_type,
@@ -44,20 +41,38 @@ def create_headers(raw_payload, secret):
     }
 
 
-def send_webhook(payload, secret):
-    raw_payload = json.dumps(payload).encode()
+def create_client(concurrency=20):
+    return httpx.Client(
+        limits=httpx.Limits(
+            max_connections=concurrency,
+            max_keepalive_connections=concurrency,
+        ),
+        timeout=10,
+        trust_env=False,
+    )
 
+
+def send_webhook(payload, secret, client=None, verbose=True):
+    raw_payload = json.dumps(payload).encode()
     headers = create_headers(raw_payload, secret)
 
     try:
-        response = httpx.post(
-            WEBHOOK_URL,
-            content=raw_payload,
-            headers=headers,
-            timeout=10,
-        )
+        if client is None:
+            with create_client(1) as temporary_client:
+                response = temporary_client.post(
+                    WEBHOOK_URL,
+                    content=raw_payload,
+                    headers=headers,
+                )
+        else:
+            response = client.post(
+                WEBHOOK_URL,
+                content=raw_payload,
+                headers=headers,
+            )
 
-        print(f"{payload['event_id']} | HTTP {response.status_code} | {response.text}")
+        if verbose or response.status_code != 200:
+            print(f"{payload['event_id']} | HTTP {response.status_code} | {response.text}")
 
         if response.status_code == 200:
             return response.json()["status"]
@@ -65,13 +80,13 @@ def send_webhook(payload, secret):
         return f"HTTP {response.status_code}"
 
     except httpx.RequestError as exc:
-        print(f"Request failed: {exc}")
+        print(f"{payload['event_id']} | {type(exc).__name__}: {exc}")
+
         return "request_failed"
 
 
 def simulate_payment(secret):
-    payload = create_payload()
-    send_webhook(payload, secret)
+    send_webhook(create_payload(), secret)
 
 
 def simulate_refund(secret):
@@ -86,27 +101,30 @@ def simulate_refund(secret):
 def simulate_duplicates(secret, count):
     payload = create_payload()
 
-    with ThreadPoolExecutor(max_workers=10) as executor:
-        results = list(
-            executor.map(
-                lambda _: send_webhook(payload, secret),
-                range(count),
+    with create_client(10) as client:
+        with ThreadPoolExecutor(max_workers=10) as executor:
+            results = list(
+                executor.map(
+                    lambda _: send_webhook(payload, secret, client),
+                    range(count),
+                )
             )
-        )
 
     print("\nResults:", dict(Counter(results)))
 
 
 def simulate_invalid_signature(secret):
-    payload = create_payload()
-
-    send_webhook(payload, secret + "_invalid")
+    send_webhook(
+        create_payload(),
+        secret + "_invalid",
+    )
 
 
 def simulate_invalid_amount(secret):
-    payload = create_payload(amount=-500)
-
-    send_webhook(payload, secret)
+    send_webhook(
+        create_payload(amount=-500),
+        secret,
+    )
 
 
 def simulate_concurrent_payments(secret, count):
@@ -114,21 +132,29 @@ def simulate_concurrent_payments(secret, count):
 
     start = time.perf_counter()
 
-    with ThreadPoolExecutor(max_workers=20) as executor:
-        results = list(
-            executor.map(
-                lambda payload: send_webhook(payload, secret),
-                payloads,
+    with create_client(20) as client:
+        with ThreadPoolExecutor(max_workers=20) as executor:
+            results = list(
+                executor.map(
+                    lambda payload: send_webhook(
+                        payload,
+                        secret,
+                        client,
+                        verbose=False,
+                    ),
+                    payloads,
+                )
             )
-        )
 
     elapsed = time.perf_counter() - start
+    responses = Counter(results)
 
     print("\n--- Results ---")
     print("Total requests:", count)
-    print("Responses:", dict(Counter(results)))
+    print("Responses:", dict(responses))
     print(f"Elapsed time: {elapsed:.2f} seconds")
     print(f"Requests/sec: {count / elapsed:.2f}")
+    print(f"Accepted/sec: {responses['accepted'] / elapsed:.2f}")
 
 
 def main():

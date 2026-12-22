@@ -2,7 +2,6 @@ import os
 
 from app import worker
 
-
 original_process_event = worker.process_event
 
 

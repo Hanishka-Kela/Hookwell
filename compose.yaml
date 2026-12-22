@@ -46,7 +46,6 @@ services:
 
     environment:
       DATABASE_URL: postgresql+psycopg://hookwell:${POSTGRES_PASSWORD:?set it in .env}@postgres:5432/hookwell
-      REDIS_URL: redis://redis:6379/0
       WEBHOOK_SECRET: ${WEBHOOK_SECRET:?set it in .env}
       HOOKWELL_ENABLE_SIMULATOR: "true"
 

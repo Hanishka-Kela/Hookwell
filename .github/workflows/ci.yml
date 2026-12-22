@@ -60,4 +60,5 @@ jobs:
         run: uv run pytest -v
 
       - name: Build Docker image
-        run: docker build -t hookwell-backend:ci .
+        working-directory: .
+        run: docker build -f backend/Dockerfile -t hookwell-backend:ci .

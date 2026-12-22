@@ -1,15 +1,21 @@
 import asyncio
 import logging
+from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
+from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.db import engine
+from app.routes.dashboard import router as dashboard_router
+from app.routes.simulator import router as simulator_router
 from app.routes.webhooks import router as webhook_router
 
 app = FastAPI(title="Hookwell")
 app.include_router(webhook_router)
+app.include_router(dashboard_router)
+app.include_router(simulator_router)
 
 logger = logging.getLogger(__name__)
 health_lock = asyncio.Lock()
@@ -60,3 +66,11 @@ async def health():
             status_code=503,
             detail="Database unavailable",
         ) from None
+
+
+frontend_directory = Path(__file__).resolve().parents[2] / "frontend"
+
+if not frontend_directory.is_dir():
+    frontend_directory = Path("/frontend")
+
+app.mount("/", StaticFiles(directory=frontend_directory, html=True), name="frontend")

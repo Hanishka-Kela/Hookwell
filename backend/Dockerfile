@@ -4,11 +4,12 @@ COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /bin/
 
 WORKDIR /app
 
-COPY pyproject.toml uv.lock ./
+COPY backend/pyproject.toml backend/uv.lock ./
 
 RUN uv sync --locked --no-dev --no-install-project
 
-COPY . .
+COPY backend .
+COPY frontend /frontend
 
 ENV PATH="/app/.venv/bin:$PATH"
 

@@ -108,7 +108,7 @@ def run_benchmark(engine, secret, count, concurrency):
 
         failed_ids = {
             payload["event_id"]
-            for payload, result in zip(payloads, results)
+            for payload, result in zip(payloads, results, strict=True)
             if result == "request_failed"
         }
 

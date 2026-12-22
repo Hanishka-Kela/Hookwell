@@ -47,9 +47,7 @@ async def dispatch_webhook(app, raw_payload: bytes, headers: dict[str, str]) -> 
             "path": "/webhooks",
             "raw_path": b"/webhooks",
             "query_string": b"",
-            "headers": [
-                (name.lower().encode(), value.encode()) for name, value in headers.items()
-            ],
+            "headers": [(name.lower().encode(), value.encode()) for name, value in headers.items()],
             "client": ("127.0.0.1", 0),
             "server": ("127.0.0.1", 8000),
             "app": app,

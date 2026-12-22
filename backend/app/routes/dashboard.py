@@ -51,9 +51,7 @@ def get_overview() -> dict:
             select(Event.status, func.count()).group_by(Event.status)
         ).all()
         status_counts = {status.value: count for status, count in status_rows}
-        total_transactions = session.scalar(
-            select(func.count()).select_from(LedgerTransaction)
-        )
+        total_transactions = session.scalar(select(func.count()).select_from(LedgerTransaction))
 
     processed = status_counts.get(EventStatus.PROCESSED.value, 0)
     pending = status_counts.get(EventStatus.PENDING.value, 0)
@@ -97,9 +95,7 @@ def get_events(
         filters.append(Event.event_id.contains(search, autoescape=True))
 
     with SessionLocal() as session:
-        total = session.scalar(
-            select(func.count()).select_from(Event).where(*filters)
-        ) or 0
+        total = session.scalar(select(func.count()).select_from(Event).where(*filters)) or 0
         events = session.scalars(
             select(Event)
             .where(*filters)
@@ -176,9 +172,7 @@ async def event_detail(event_database_id: uuid.UUID):
 
 def get_ledger(page: int, page_size: int) -> dict:
     with SessionLocal() as session:
-        total = session.scalar(
-            select(func.count()).select_from(LedgerTransaction)
-        ) or 0
+        total = session.scalar(select(func.count()).select_from(LedgerTransaction)) or 0
         transaction_rows = session.execute(
             select(LedgerTransaction, Event)
             .join(Event, LedgerTransaction.event_id == Event.id)

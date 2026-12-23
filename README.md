@@ -2,72 +2,55 @@
 
 An idempotent payment webhook processor built with FastAPI and PostgreSQL. Hookwell handles signed webhook delivery, durable event ingestion, concurrent background processing and atomic double-entry ledger posting without an external message broker.
 
-**25,000 events verified | 573 events/sec median throughput | Zero ledger violations**
+**25,000 events verified · 573 events/sec median throughput · Zero ledger violations in five payment-capture benchmarks**
 
 ## Overview
 
-Payment webhooks are not guaranteed to arrive exactly once. Providers may retry deliveries, workers may crash during processing, databases may become unavailable, and HTTP responses may be lost after successful database commits.
+Payment webhooks are not guaranteed to arrive exactly once. Providers may retry deliveries, workers may crash, databases may become unavailable, and HTTP responses may be lost after successful commits.
 
-Hookwell explores how to handle these failures without losing acknowledged events under normal database durability assumptions or duplicating ledger postings for the same event.
+Hookwell uses PostgreSQL as both a durable event queue and a transactional ledger store. Events are acknowledged after durable ingestion, while independent workers process them asynchronously. The project focuses on backend reliability, concurrency, idempotency and transactional correctness.
 
-PostgreSQL serves as both a durable event queue and a transactional ledger store. Incoming events are acknowledged only after being committed to the database, while independent background workers process them asynchronously.
-
-The project focuses on backend reliability, concurrency, idempotency and transactional correctness.
+![Hookwell dashboard overview showing event counts, processing status and system health](docs/screenshots/overview.png)
 
 ## Features
 
-- **Webhook authentication:** HMAC-SHA256 signature verification against raw request bytes with a five-minute timestamp tolerance.
-- **Durable acknowledgement:** Events are committed to PostgreSQL before HTTP 200 is returned.
-- **Event-level idempotency:** A composite uniqueness constraint on `(provider, event_id)` prevents duplicate event ingestion.
-- **Concurrent processing:** Independent workers claim eligible events using `FOR UPDATE SKIP LOCKED`.
-- **Atomic ledger posting:** Double-entry ledger postings and event completion are committed within the same database transaction.
-- **Failure isolation:** Database savepoints allow partial processing operations to be rolled back without releasing the event claim.
-- **Retry management:** Exponential backoff and terminal dead-event status.
-- **Monitoring dashboard:** Browser-based interface for inspecting events, ledger transactions and system health.
-- **Gateway simulator:** Simulates payments, refunds, duplicate deliveries and invalid requests.
-- **Automated verification:** Unit tests, integration tests, performance benchmarks and GitHub Actions CI.
+- HMAC-SHA256 verification against raw request bytes with a five-minute timestamp tolerance.
+- Commit-before-acknowledgement for new events and database-enforced deduplication using `(provider, event_id)`.
+- Concurrent event claiming using `FOR UPDATE SKIP LOCKED` without an external message broker.
+- Atomic double-entry ledger posting and event completion.
+- Savepoint-based recovery from recognized processing failures, exponential retry backoff and terminal dead-event status.
+- Monitoring dashboard, database health endpoint and simulated payment gateway.
+- Docker Compose infrastructure, Alembic migrations, automated tests and GitHub Actions CI.
 
 ## Architecture
 
 ```mermaid
 flowchart TD
-    G[Payment Gateway Simulator] -->|Signed Webhook| A[FastAPI]
+    G[Payment Gateway Simulator] -->|Signed webhook| A[FastAPI]
     D[Monitoring Dashboard] <-->|HTTP| A
-
-    subgraph PostgreSQL
+    subgraph DB[PostgreSQL]
         E[(Events - Durable Queue)]
         L[(Ledger Transactions)]
         LE[(Ledger Entries)]
         L --> LE
     end
-
-    A -->|Persist Event| E
-    A -->|HTTP 200 After Commit| G
-
-    E -->|FOR UPDATE SKIP LOCKED| W1[Worker 1]
-    E -->|FOR UPDATE SKIP LOCKED| W2[Worker 2]
-    E -->|FOR UPDATE SKIP LOCKED| W3[Worker 3]
-
-    W1 --> T[Atomic Database Transaction]
-    W2 --> T
-    W3 --> T
-
-    T -->|Post Ledger Entries| L
-    T -->|Update Event Status| E
+    A -->|Persist event| E
+    A -->|HTTP 200 after durable ingestion| G
+    E -->|FOR UPDATE SKIP LOCKED| W[Three independent workers]
+    W -->|Atomic transaction| L
+    W -->|Status update in same transaction| E
 ```
 
 ### Event Processing Lifecycle
 
-1. The payment gateway sends a signed webhook.
-2. FastAPI verifies the signature, timestamp and event structure.
-3. The event is stored in PostgreSQL with a `PENDING` status.
-4. The API acknowledges delivery after the database commit succeeds.
-5. An available worker claims the event using a row-level lock.
-6. The worker validates the payment details and creates the corresponding debit and credit entries.
-7. Ledger postings and the `PROCESSED` status are committed atomically.
-8. Recognized processing failures are rolled back and either scheduled for retry or marked `DEAD`.
-
-### Event State Transitions
+1. The gateway sends a signed webhook.
+2. FastAPI validates the signature, timestamp and event structure.
+3. A new event is committed to PostgreSQL with status `PENDING`; duplicate deliveries do not create another event.
+4. The API acknowledges durable ingestion with HTTP 200.
+5. A worker claims an eligible event using a row-level lock.
+6. The worker creates the corresponding debit and credit entries.
+7. Ledger postings and the `PROCESSED` status commit atomically.
+8. Recognized processing failures roll back partial writes and either schedule a retry or mark the event `DEAD`.
 
 ```mermaid
 stateDiagram-v2
@@ -80,25 +63,15 @@ stateDiagram-v2
     DEAD --> [*]
 ```
 
-For database relationships, transaction boundaries, concurrency guarantees and engineering trade-offs, see [Architecture Documentation](docs/ARCHITECTURE.md).
+See [Architecture Documentation](docs/ARCHITECTURE.md) for database relationships, transaction boundaries and engineering trade-offs.
 
-## Why PostgreSQL Instead of a Message Broker?
+### Why PostgreSQL Instead of a Message Broker?
 
-Hookwell uses PostgreSQL as its durable event queue rather than introducing Redis, Celery or a separate messaging service.
+Writing an event to a database and publishing it to an external queue as separate operations introduces a dual-write failure window: a process can crash after the database commit but before publishing the message.
 
-Persisting an event in a database and publishing it to an external queue introduces a dual-write problem. A process can crash after committing the database transaction but before publishing the message, leaving an acknowledged event without a corresponding queued job.
+Hookwell avoids this particular failure window by using the persisted event itself as the queued job. Workers claim events using row locks and commit ledger postings and event completion in the same database transaction. Pending events remain available after a worker crash under normal database durability assumptions.
 
-Keeping the queue and ledger within PostgreSQL allows Hookwell to:
-
-- Persist incoming events before acknowledging delivery.
-- Claim events concurrently using database row locks.
-- Commit ledger postings and event completion atomically.
-- Recover pending events after worker crashes.
-- Avoid coordinating consistency between separate database and messaging systems.
-
-The trade-off is additional database workload, polling latency and potential contention between ingestion and processing transactions.
-
-This architecture prioritizes transactional simplicity over independent scaling of storage and messaging infrastructure.
+This design avoids an additional messaging service but introduces polling latency, database workload and potential contention between ingestion and processing. External brokers with transactional outbox patterns are valid alternatives for other workloads.
 
 ## Tech Stack
 
@@ -107,12 +80,11 @@ This architecture prioritizes transactional simplicity over independent scaling 
 | Language | Python 3.12 |
 | API | FastAPI |
 | Database | PostgreSQL 17 |
-| ORM | SQLAlchemy |
-| Database driver | psycopg |
+| ORM and driver | SQLAlchemy, psycopg |
 | Migrations | Alembic |
 | Background processing | Python workers, PostgreSQL row locking |
-| Frontend | HTML, CSS, Vanilla JavaScript |
-| Containerization | Docker Compose |
+| Frontend | HTML, CSS, vanilla JavaScript |
+| Infrastructure | Docker Compose |
 | Dependency management | uv |
 | Testing | pytest, HTTPX |
 | Code quality | Ruff |
@@ -120,24 +92,17 @@ This architecture prioritizes transactional simplicity over independent scaling 
 
 ## Getting Started
 
-### Prerequisites
+Prerequisites: Git, Docker with Compose, and uv for local scripts and tests.
 
-- Git
-- Docker with Docker Compose
-- uv for local development, testing and benchmark scripts
-
-### 1. Clone the Repository
+### 1. Clone the repository
 
 ```bash
 git clone https://github.com/Hanishka-Kela/Hookwell.git
 cd Hookwell
-```
-
-### 2. Configure Environment Variables
-
-```bash
 cp .env.example .env
 ```
+
+### 2. Configure environment variables
 
 Set the following variables in `.env`:
 
@@ -146,23 +111,17 @@ POSTGRES_PASSWORD=your_database_password
 WEBHOOK_SECRET=your_webhook_secret
 ```
 
-Generate a random secret using:
+Generate random hexadecimal values using `openssl rand -hex 32`. Use strong, shell-safe values (a hexadecimal database password also avoids URL-encoding issues in the commands below). Never commit `.env`.
 
-```bash
-openssl rand -hex 32
-```
-
-Use strong, shell-safe values and never commit `.env` to version control.
-
-### 3. Start the Application
+### 3. Start the application
 
 ```bash
 docker compose config --quiet
 docker compose build migrate
-docker compose up -d
+docker compose up -d --scale worker=3
+docker compose ps -a
+curl http://127.0.0.1:8000/health
 ```
-
-The Docker Compose stack includes:
 
 | Service | Responsibility |
 |---|---|
@@ -171,19 +130,7 @@ The Docker Compose stack includes:
 | API | Receives webhooks and serves the dashboard |
 | Workers (3 replicas) | Process pending events asynchronously |
 
-Verify the containers:
-
-```bash
-docker compose ps -a
-```
-
-Check application health:
-
-```bash
-curl http://127.0.0.1:8000/health
-```
-
-### 4. Access the Application
+### 4. Access the application
 
 | Resource | URL |
 |---|---|
@@ -191,23 +138,21 @@ curl http://127.0.0.1:8000/health
 | Swagger API documentation | http://127.0.0.1:8000/docs |
 | Health endpoint | http://127.0.0.1:8000/health |
 
-The dashboard and simulator are intended for local development and are not authenticated production interfaces.
+The dashboard and simulator are local development interfaces, not authenticated production services.
 
 ## Webhook Protocol
 
-### Endpoint
+### Endpoint and headers
 
 `POST /webhooks`
 
-### Request Headers
-
 | Header | Description |
 |---|---|
-| `Content-Type` | `application/json` |
-| `X-Hookwell-Timestamp` | Unix timestamp in seconds |
+| `Content-Type` | `application/json` (recommended for JSON requests) |
+| `X-Hookwell-Timestamp` | Unix timestamp in seconds, in canonical decimal form |
 | `X-Hookwell-Signature` | Lowercase hexadecimal HMAC-SHA256 signature |
 
-### Example Payload
+### Example payload
 
 ```json
 {
@@ -219,36 +164,19 @@ The dashboard and simulator are intended for local development and are not authe
 }
 ```
 
-Amounts are represented as integer paise. An amount of `50000` represents ₹500.
+The receiver requires nonempty string event IDs and event types. The payment ID is optional; when supplied it must be a nonempty string or null. Workers support `payment.captured` and `refund.processed` with positive integer amounts in INR paise (50,000 paise equals ₹500). Payment-specific validation occurs asynchronously.
 
-Supported event types:
+### Signing and sending a request
 
-- `payment.captured`
-- `refund.processed`
-
-The `event_id` and `event_type` fields are required for ingestion. The `payment_id` field is optional. Payment-specific validation, including amount, currency and supported event type, occurs asynchronously during processing.
-
-### Signature Generation
-
-Hookwell authenticates webhook requests using HMAC-SHA256 with a shared secret.
-
-The signed message consists of the Unix timestamp, a literal period (`.`), and the original request body bytes.
+The signed message is the timestamp encoded as UTF-8, followed by a literal period and the exact raw request body bytes:
 
 ```text
 timestamp.raw_request_body
 ```
 
-The signature is calculated as:
+The signature is the lowercase hexadecimal HMAC-SHA256 digest of that message using the shared secret. Hookwell compares signatures in constant time and accepts timestamps within 300 seconds of server time in either direction.
 
-```text
-hex(HMAC-SHA256(secret, timestamp + "." + raw_body))
-```
-
-The exact request body bytes used to generate the signature must be transmitted without modification. Reserializing the JSON after signing may invalidate the signature.
-
-Hookwell uses constant-time signature comparison and accepts timestamps within 300 seconds of the server's current time, in either direction.
-
-### Sending a Signed Webhook
+With the local stack running, install the backend dependencies with `uv sync --locked` from `backend`, source `../.env`, and export `WEBHOOK_SECRET`. The following Python example uses HTTPX to send a signed request:
 
 ```python
 import hashlib
@@ -261,7 +189,6 @@ import uuid
 import httpx
 
 secret = os.environ["WEBHOOK_SECRET"]
-
 payload = {
     "event_id": f"evt_{uuid.uuid4().hex}",
     "event_type": "payment.captured",
@@ -269,36 +196,29 @@ payload = {
     "amount": 50000,
     "currency": "INR",
 }
-
 raw_payload = json.dumps(payload).encode("utf-8")
 timestamp = str(int(time.time()))
-
 message = timestamp.encode("utf-8") + b"." + raw_payload
-
 signature = hmac.new(
-    secret.encode("utf-8"),
-    message,
-    hashlib.sha256,
+    secret.encode("utf-8"), message, hashlib.sha256
 ).hexdigest()
-
-headers = {
-    "Content-Type": "application/json",
-    "X-Hookwell-Timestamp": timestamp,
-    "X-Hookwell-Signature": signature,
-}
 
 response = httpx.post(
     "http://127.0.0.1:8000/webhooks",
     content=raw_payload,
-    headers=headers,
+    headers={
+        "Content-Type": "application/json",
+        "X-Hookwell-Timestamp": timestamp,
+        "X-Hookwell-Signature": signature,
+    },
     timeout=10,
 )
-
-print(response.status_code)
-print(response.json())
+print(response.status_code, response.text)
 ```
 
-### HTTP Responses
+Send the exact bytes used to generate the signature. Reserializing JSON after signing can invalidate the signature.
+
+### HTTP responses
 
 | Status | Response or condition |
 |---|---|
@@ -307,13 +227,11 @@ print(response.json())
 | 400 | Missing, malformed or expired timestamp |
 | 400 | Invalid JSON, payload structure or event identifiers |
 | 401 | Missing, malformed or incorrect signature |
-| 503 | Database storage failure or unavailable webhook verification configuration |
+| 503 | Database storage failure or unavailable verification configuration |
 
-HTTP 200 acknowledges durable ingestion, not successful ledger processing. An accepted event may subsequently enter the `DEAD` state if payment-specific validation fails.
+HTTP 200 acknowledges durable ingestion, not successful ledger processing. An accepted event can subsequently become `DEAD` if worker validation fails. Duplicate deliveries are identified by `(provider, event_id)`; conflicting payloads with the same key are not compared and do not create another posting.
 
-Duplicate deliveries are identified by the `(provider, event_id)` uniqueness constraint. Duplicate event IDs do not create additional ledger postings, even if the submitted payload differs from the original.
-
-This protocol is specific to Hookwell's simulated gateway and is not an implementation of a commercial payment provider's webhook specification.
+This is a custom simulated gateway protocol, not a commercial payment provider integration.
 
 ## Simulating Webhook Delivery
 
@@ -322,12 +240,9 @@ From the repository root:
 ```bash
 cd backend
 uv sync --locked
-
 source ../.env
 export WEBHOOK_SECRET
 ```
-
-### Available Simulations
 
 | Scenario | Command |
 |---|---|
@@ -338,19 +253,13 @@ export WEBHOOK_SECRET
 | Invalid amount | `uv run python scripts/gateway_simulator.py invalid-amount` |
 | Concurrent payments | `uv run python scripts/gateway_simulator.py concurrent --count 100` |
 
-The simulator uses a custom payment gateway protocol. Monetary amounts are represented as integer paise to avoid floating-point arithmetic errors.
-
-No real money is transferred.
+No real money is transferred. Monetary amounts use integer paise rather than floating-point arithmetic.
 
 ## Performance Benchmarks
 
-Hookwell was benchmarked across five consecutive runs of 5,000 simulated payment capture events, with ledger correctness verified after every run.
+Five consecutive runs of 5,000 simulated payment captures were executed with ledger verification after every run. The workload consisted of unpaced `payment.captured` events with unique event IDs and a fixed amount of 50,000 paise. Duplicate deliveries, refunds, invalid payloads and injected failures were excluded from these benchmarks and evaluated separately through tests or manual experiments.
 
-The workload consisted exclusively of unpaced `payment.captured` events with unique event IDs, a fixed payment amount of 50,000 paise and 20 concurrent HTTP request threads.
-
-Duplicate deliveries, refunds, invalid payloads and injected failures were not included in these performance benchmarks. Duplicate delivery and failure recovery were evaluated separately through integration tests and manual experiments.
-
-### Test Environment
+### Test environment
 
 | Parameter | Configuration |
 |---|---|
@@ -362,114 +271,79 @@ Duplicate deliveries, refunds, invalid payloads and injected failures were not i
 | Database | PostgreSQL 17 |
 | Background workers | 3 |
 | HTTP client concurrency | 20 |
-| HTTP connection management | Shared connection pool |
+| HTTP connections | Shared connection pool |
 | Events per run | 5,000 |
 | Number of runs | 5 |
-| Cooldown between runs | 5 seconds |
-| Event type | `payment.captured` |
-| Payment amount | 50,000 paise |
-| Load pattern | Unpaced concurrent requests |
-| Duplicate deliveries | None |
-| Refund events | None |
-| Injected failures | None |
+| Cooldown | 5 seconds |
 
 ### Results
 
-| Run | Ingestion (events/s) | End-to-end (events/s) | P95 latency (ms) | P99 latency (ms) | Duration (s) |
-|---|---:|---:|---:|---:|---:|
-| 1 | 688.20 | 614.13 | 963.06 | 1009.68 | 8.142 |
-| 2 | 700.79 | 633.71 | 1044.38 | 1056.26 | 7.890 |
-| 3 | 662.15 | 573.31 | 1409.91 | 1422.75 | 8.721 |
-| 4 | 674.04 | 491.57 | 2774.47 | 2789.66 | 10.172 |
-| 5 | 693.65 | 537.46 | 3762.60 | 3770.89 | 9.303 |
+| Run | Ingestion (events/s) | End-to-end (events/s) | P95 latency (ms) | Duration (s) |
+|---|---:|---:|---:|---:|
+| 1 | 688.20 | 614.13 | 963.06 | 8.142 |
+| 2 | 700.79 | 633.71 | 1044.38 | 7.890 |
+| 3 | 662.15 | 573.31 | 1409.91 | 8.721 |
+| 4 | 674.04 | 491.57 | 2774.47 | 10.172 |
+| 5 | 693.65 | 537.46 | 3762.60 | 9.303 |
 
-### Aggregate Results
-
-| Metric | Result |
+| Aggregate metric | Result |
 |---|---:|
-| Events submitted | 25,000 |
-| Events accepted | 25,000 |
-| Events processed | 25,000 |
+| Events submitted / accepted / processed | 25,000 / 25,000 / 25,000 |
 | Median ingestion throughput | 688.20 events/s |
 | Median end-to-end throughput | 573.31 events/s |
 | End-to-end throughput range | 491.57–633.71 events/s |
 | Median per-run P95 latency | 1409.91 ms |
-| Per-run P95 latency range | 963.06–3762.60 ms |
 | Ledger transactions verified | 25,000 |
 | Ledger entries verified | 50,000 |
 | Missing events | 0 |
 | Ledger violations | 0 |
-| Successful benchmark runs | 5/5 |
+| Successful runs | 5/5 |
 
-### Correctness Verification
+### Correctness verification
 
-After each benchmark, the verification script queries PostgreSQL using the exact event IDs generated for that run.
+After each run, the benchmark queries PostgreSQL using the exact submitted event IDs. For every event it verifies:
 
-For every submitted payment event, it verifies that:
-
-- The event exists in the database.
-- The event reaches `PROCESSED`.
-- Exactly one ledger transaction exists.
-- Exactly two ledger entries exist.
+- The event exists and has status `PROCESSED`.
+- Exactly one ledger transaction and exactly two ledger entries exist.
 - One entry is a debit and the other is a credit.
-- Debit and credit amounts are equal.
-- Both amounts match the original payment amount.
-- The expected ledger accounts are used.
+- Both amounts equal the original payment amount.
+- The debit account is `cash` and the credit account is `merchant_payable`.
 
-All five benchmark runs passed every verification check, with no missing events, duplicate ledger postings or unbalanced transactions.
+All five runs passed these checks with no missing events, duplicate ledger postings or unbalanced transactions within the benchmark workload. This does not establish duplicate-delivery correctness under benchmark load, since the submitted IDs were unique.
 
-These results establish ledger correctness for the tested unique-payment workload. They do not independently establish correctness under duplicate delivery, out-of-order delivery or injected failures at the same load.
+See [`backend/scripts/benchmark.py`](backend/scripts/benchmark.py) for the verification query and implementation.
 
-The complete SQL verification query and benchmark implementation are available in [`backend/scripts/benchmark.py`](backend/scripts/benchmark.py).
+### Measurement methodology
 
-### Measurement Methodology
-
-**Ingestion throughput** measures accepted events divided by the elapsed time required to submit requests and receive their responses.
-
-**End-to-end throughput** measures processed events divided by the elapsed time from the beginning of request submission until every event is observed in the `PROCESSED` state.
-
-**Receipt-to-processed latency** is calculated using PostgreSQL timestamps:
+- **Ingestion throughput:** accepted events divided by the time taken to submit requests and receive their responses.
+- **End-to-end throughput:** processed events divided by elapsed time from the beginning of request submission until all events are observed in `PROCESSED` state.
+- **Receipt-to-processed latency:** difference between the stored `processed_at` and `received_at` timestamps, in milliseconds:
 
 ```sql
 EXTRACT(EPOCH FROM (processed_at - received_at)) * 1000
 ```
 
-The result is expressed in milliseconds.
-
-This measurement includes queue waiting and processing time but excludes the exact final commit duration.
-
-Because requests are submitted concurrently without intentional pacing, P95 latency reflects backlog accumulation, worker polling delays and database processing time rather than isolated per-event execution time. Queue waiting and execution time have not been independently instrumented.
-
-The reported median P95 is the median of the five individual run-level P95 values, not a pooled percentile across all 25,000 events.
+The latency includes queue waiting, polling delays and processing, but excludes the exact final commit duration. Because the workload is unpaced, P95 is sensitive to backlog accumulation and is not an isolated measure of worker execution time. Queue waiting and execution time were not measured separately. The median per-run P95 is not a pooled percentile across all 25,000 events.
 
 Ledger verification runs outside the timed benchmark.
 
-### Reproduce the Benchmark
+### Reproduce the benchmark
 
-Ensure the application and all three workers are running:
+From the repository root:
 
 ```bash
 docker compose up -d --scale worker=3
-docker compose ps
-```
-
-From `backend`:
-
-```bash
+cd backend
 uv sync --locked
-
 source ../.env
 export WEBHOOK_SECRET
-
 export DATABASE_URL="postgresql+psycopg://hookwell:${POSTGRES_PASSWORD}@127.0.0.1:5432/hookwell"
 ```
 
 Run a small verification benchmark:
 
 ```bash
-uv run python scripts/benchmark.py \
-    --count 100 \
-    --concurrency 20
+uv run python scripts/benchmark.py --count 100 --concurrency 20
 ```
 
 Run the complete benchmark:
@@ -482,149 +356,76 @@ uv run python scripts/benchmark.py \
     --cooldown 5
 ```
 
-Each run generates unique event IDs, verifies ledger correctness and reports throughput and latency statistics.
+Each run generates fresh event IDs, reports performance metrics and verifies ledger correctness. The benchmark writes simulated events and ledger records to the local application database.
 
-Benchmark events remain in the local application database, so database records accumulate across runs.
+### Performance observations
 
-### Performance Observations
+Ingestion throughput remained relatively stable, while end-to-end throughput varied and P95 latency increased from approximately 963 ms to 3,763 ms between the first and fifth runs. The database was not reset between runs. The root cause of the increasing latency has not been isolated.
 
-Ingestion throughput remained relatively stable across the five runs, while end-to-end throughput varied and tail latency increased.
-
-P95 latency increased from approximately 963 ms to 3,763 ms between the first and fifth runs.
-
-The database was not reset between runs. Potential contributing factors include database growth, transaction contention, worker polling behaviour and resource constraints. The root cause has not yet been isolated.
-
-These measurements represent short-duration local benchmarks, not sustained production capacity or service-level guarantees.
+These are short-duration local measurements, not sustained production capacity or service-level guarantees.
 
 ## Failure Handling and Recovery
 
-### Transaction Boundaries and Savepoints
+| Scenario | Observed behaviour |
+|---|---|
+| Concurrent duplicate deliveries | One event accepted, nine duplicates acknowledged |
+| Invalid signature | HTTP 401 |
+| Invalid payment amount | Event marked `DEAD` without ledger posting |
+| Worker downtime | 100 incoming events persisted and processed after workers restarted |
+| PostgreSQL outage | HTTP 503 when event storage failed |
+| PostgreSQL recovery | API and workers resumed operation after database restart |
+| Worker-process crash before commit | Uncommitted ledger writes rolled back; the event was subsequently processed |
 
-Each worker processes an event within an outer PostgreSQL transaction.
+The crash experiment interrupted a worker process after ledger writes were flushed but before commit. It did not terminate a Docker worker during a sustained benchmark. These experiments validate specific failure scenarios rather than general high availability.
 
-After claiming an eligible event using `FOR UPDATE SKIP LOCKED`, the worker creates a nested transaction using a database savepoint.
+### Transaction boundaries and savepoints
 
-The savepoint protects the processing operation, including:
+A worker opens an outer transaction and claims an eligible event using `FOR UPDATE SKIP LOCKED`. It then opens a nested transaction (savepoint) covering ledger transaction creation, debit and credit insertion, and updates to the event's completion status and processing timestamp.
 
-- Creating the ledger transaction.
-- Inserting debit and credit entries.
-- Updating the event status to `PROCESSED`.
-- Setting the processing timestamp.
-
-If processing succeeds, the nested transaction completes and the outer transaction commits the ledger postings and event completion atomically.
-
-If a recognized processing error occurs, the worker rolls back to the savepoint. This discards partial ledger writes and completion-related changes while retaining the event lock acquired before the savepoint.
-
-The outer transaction can then persist retry metadata or mark the event as `DEAD`.
+On success, the outer transaction commits the ledger and event completion together. On a recognized processing failure, rollback to the savepoint discards partial ledger writes and completion changes while retaining the event lock acquired before the savepoint. The worker can then persist retry metadata or mark the event `DEAD` within the same outer transaction.
 
 ```mermaid
 flowchart TD
-    A[Begin outer transaction] --> B[Claim event and acquire row lock]
+    A[Begin outer transaction] --> B[Claim event and lock row]
     B --> C[Create savepoint]
-    C --> D[Post ledger entries and update event status]
-    D --> E{Processing outcome}
-    E -->|Success| F[Release savepoint]
-    E -->|Recognized failure| G[Rollback to savepoint]
-    G --> H[Record retry metadata or DEAD status]
-    F --> I[Commit outer transaction]
-    H --> I
-    E -->|Unexpected exception| J[Rollback outer transaction]
-    J --> K[Event available for reprocessing]
+    C --> D[Post ledger and update completion status]
+    D -->|Success| E[Release savepoint]
+    D -->|Recognized failure| F[Rollback to savepoint]
+    F --> G[Record retry metadata or DEAD status]
+    E --> H[Commit outer transaction]
+    G --> H
+    D -->|Unexpected exception or crash before commit| I[Rollback outer transaction]
 ```
 
-Rolling back the entire transaction before recording failure metadata would release the event lock. Another worker could claim the same event before the failure metadata is recorded.
-
-Savepoints avoid this gap by allowing the failed processing operation to be rolled back while retaining the original event claim.
-
-A savepoint does not independently commit data. Durability is established only when the outer transaction successfully commits.
-
-If a worker crashes before the outer commit, the entire uncommitted transaction is rolled back and the event remains available for subsequent processing.
-
-### Retry Policy
-
-Retryable processing failures increment the event's failure counter and schedule the next attempt using exponential backoff.
-
-The retry mechanism starts with a five-second delay, increasing exponentially with subsequent failures. Events reaching the configured maximum of five processing failures are marked `DEAD`.
-
-Permanent processing errors, such as invalid payment amounts or unsupported currencies, transition directly to `DEAD`.
-
-Retryable processing behaviour is covered by tests using injected failures. Database connectivity failures are handled separately by the worker loop.
-
-### Verified Failure Scenarios
-
-Hookwell has been manually exercised against the following scenarios:
-
-| Scenario | Observed Behaviour |
-|---|---|
-| Concurrent duplicate deliveries | One event accepted, nine duplicate deliveries acknowledged |
-| Invalid webhook signature | Request rejected with HTTP 401 |
-| Invalid payment amount | Event marked `DEAD` without ledger posting |
-| Worker downtime | 100 incoming events persisted and processed after workers restarted |
-| PostgreSQL outage | API returned HTTP 503 when events could not be stored |
-| PostgreSQL recovery | API and workers resumed operation after database restart |
-| Worker-process crash before commit | Uncommitted ledger writes rolled back and the event remained available for reprocessing |
-
-The worker-process crash experiment was performed after ledger insertion but before transaction commit. It demonstrated rollback of uncommitted ledger writes and subsequent successful processing of the same event.
-
-Worker-container termination during sustained benchmark load has not yet been evaluated.
-
-These experiments validate specific failure scenarios rather than providing a general high-availability guarantee.
+A savepoint is not an independent commit. If the outer transaction fails before commit, its uncommitted changes roll back. Rolling back the entire transaction for a recognized processing failure and recording retry metadata in a separate transaction would introduce a gap in which another worker could claim the event.
 
 ## Testing
 
-The test suite covers:
+The test suite covers signature and timestamp verification, request validation, duplicate delivery, database constraints, concurrent event claiming, retry scheduling, terminal failures, payment and refund ledger posting, savepoint rollback, worker shutdown and database error handling.
 
-- Webhook signature and timestamp verification.
-- Request validation and duplicate delivery handling.
-- Database constraints and event status consistency.
-- Concurrent event claiming and row locking.
-- Retry scheduling and terminal failure handling.
-- Payment and refund ledger posting.
-- Transaction rollback and savepoint behaviour.
-- Worker shutdown and database error handling.
-
-### Create a Test Database
-
-Create a dedicated local test database once:
+Create a dedicated test database once, if it does not already exist:
 
 ```bash
 docker compose exec postgres createdb -U hookwell hookwell_test
 ```
 
-### Run Tests
-
 From `backend`:
 
 ```bash
 uv sync --locked
-
 source ../.env
-
 export DATABASE_URL="postgresql+psycopg://hookwell:${POSTGRES_PASSWORD}@127.0.0.1:5432/hookwell_test"
-
 uv run alembic upgrade head
 uv run pytest
-```
-
-**Warning:** Integration test fixtures truncate database tables. Never configure the test suite to use a database containing important data.
-
-### Code Quality
-
-```bash
 uv run ruff check .
 uv run ruff format --check .
 ```
 
+**Warning:** Integration test fixtures truncate database tables. Never point the test suite at a database containing important data.
+
 ## Continuous Integration
 
-GitHub Actions automates the project's validation pipeline, including:
-
-- Dependency installation.
-- Ruff linting and formatting checks.
-- PostgreSQL database setup.
-- Alembic migration execution.
-- Automated tests.
-- Docker image build verification.
+GitHub Actions automates dependency installation, Ruff linting and formatting checks, PostgreSQL setup, Alembic migrations, automated tests and Docker image build verification.
 
 ## Project Structure
 
@@ -653,7 +454,9 @@ Hookwell/
 │   └── uv.lock
 ├── frontend/
 ├── docs/
-│   └── ARCHITECTURE.md
+│   ├── ARCHITECTURE.md
+│   └── screenshots/
+│       └── overview.png
 ├── .env.example
 ├── compose.yaml
 └── README.md
@@ -661,48 +464,23 @@ Hookwell/
 
 ## Scope and Limitations
 
-Hookwell is a backend engineering project that demonstrates reliable webhook processing and transactional correctness. It is not a production payment gateway.
+Hookwell is a backend engineering project, not a production payment gateway.
 
-### Payment Processing
-
-- Integration with a simulated gateway rather than a commercial payment provider.
-- INR-only processing with two fixed ledger accounts.
-- Event-level deduplication, not payment-level deduplication across distinct event IDs.
-- Duplicate event IDs with conflicting payloads are acknowledged without payload comparison or conflict reporting.
-- Refunds are processed independently of their original payment captures.
-- No enforcement of cumulative refund limits or payment-level reconciliation.
-
-### Event Ordering
-
-- Out-of-order event delivery is not explicitly handled or tested.
-- Workers claim eligible events based on retry eligibility rather than enforcing payment lifecycle ordering.
-- Capture-before-refund ordering is not guaranteed.
-- Concurrent processing does not guarantee global event execution order.
-
-### Reliability and Infrastructure
-
-- Polling-based workers introduce queue waiting latency.
-- A single PostgreSQL instance is used without high-availability replication.
-- No guarantee against acknowledged-event loss following catastrophic database or storage failure.
-- No sustained-load or distributed deployment performance guarantees.
-- Worker-container termination during active benchmark workloads remains untested.
-- Increasing tail latency across repeated benchmark runs remains under investigation.
-
-### Security
-
-- No production authentication or authorization for the monitoring dashboard.
-- No production-grade rate limiting or request body size enforcement.
-- Dashboard and simulator endpoints are intended for local development only.
+- Uses a simulated gateway, INR only and two fixed ledger accounts.
+- Deduplication is event-level, not payment-level across distinct event IDs. Conflicting payloads sharing an event ID are not compared.
+- Out-of-order delivery is not explicitly handled or tested. Workers claim eligible events without enforcing payment lifecycle ordering.
+- Refunds are independent of their original captures; capture-before-refund ordering, cumulative refund limits and reconciliation are not enforced.
+- Polling introduces queue waiting latency, and database contention can affect throughput.
+- Uses a single PostgreSQL instance without high-availability replication.
+- Dashboard and simulator lack production authentication and authorization.
+- No sustained-load, distributed deployment or production performance guarantees.
 
 ## Future Improvements
 
-- Investigate increasing tail latency and database contention under repeated workloads.
-- Compare throughput and latency across different worker counts.
-- Instrument queue waiting time separately from worker execution time.
+- Investigate increasing tail latency and compare different worker counts.
 - Test worker-container termination during active benchmark workloads.
-- Handle out-of-order payment events and enforce payment lifecycle invariants.
-- Introduce operational metrics and structured monitoring.
-- Add authenticated dashboard access and controlled dead-event replay.
+- Add payment lifecycle ordering and refund reconciliation.
+- Introduce operational metrics, authenticated dashboard access and controlled dead-event replay.
 
 ## Stopping the Application
 
@@ -710,6 +488,4 @@ Hookwell is a backend engineering project that demonstrates reliable webhook pro
 docker compose down
 ```
 
-The PostgreSQL volume persists across container restarts.
-
-Avoid running `docker compose down -v` unless you intentionally want to delete all stored events and ledger data.
+The PostgreSQL volume persists when containers are stopped or removed using this command. Avoid `docker compose down -v` unless you intentionally want to delete the stored events and ledger data.

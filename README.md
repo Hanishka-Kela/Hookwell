@@ -12,7 +12,7 @@ Hookwell addresses these challenges by using PostgreSQL as both a durable event 
 
 The project focuses on backend reliability, concurrency, idempotency and transactional correctness.
 
-
+![Hookwell dashboard overview showing event counts, processing status, and system health](docs/screenshots/overview.png)
 
 ## Features
 
